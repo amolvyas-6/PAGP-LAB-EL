@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f2f3ea">
+  <title>Gravity Lab · PAGP</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <a class="brand" href="/" aria-label="Gravity Lab home"><span class="orbit-mark" aria-hidden="true"></span>Gravity Lab</a>
+      <nav aria-label="Views">
+        <button id="live-tab" type="button" aria-pressed="true">Live simulation</button>
+        <button id="bench-tab" type="button" aria-pressed="false">Benchmarks</button>
+      </nav>
+      <span class="course">RVCE / PAGP Lab</span>
+    </div>
+  </header>
+  <main>
+    <section id="live" aria-label="Live simulation">
+      <div class="heading">
+        <h1>Live simulation</h1>
+      </div>
+      <div class="simulation-grid">
+        <form id="settings" class="control-panel">
+          <h2>Simulation settings</h2>
+          <label>Scenario<select name="scenario">
+            <option value="plummer">Plummer sphere</option><option value="cube">Uniform cube</option>
+            <option value="collision">Two-galaxy collision</option><option value="disk">Rotating disk</option>
+          </select></label>
+          <label>Backend<select name="backend" required></select></label>
+          <div class="split">
+            <label>Particles<input name="n" type="number" min="1" max="50000" value="1000" required></label>
+            <label>Time step Δt<input name="dt" type="number" min="0.000001" max=".1" step="any" value=".002" required></label>
+          </div>
+          <div class="split" id="advanced-options" hidden>
+            <label id="theta-field" hidden>Opening angle θ<input name="theta" type="number" min="0" max="2" step="any" value=".5" required></label>
+            <label id="workers-field" hidden><span id="workers-label">Threads</span><input name="workers" type="number" min="1" value="4" required></label>
+          </div>
+          <div class="controls">
+            <button id="play" class="primary" type="button" disabled>Pause</button>
+            <button id="reset" type="submit" disabled>Reset</button>
+          </div>
+          <p class="hint">Reset applies your settings and returns to step zero.</p>
+        </form>
+        <div class="simulation">
+          <div class="viewport">
+            <canvas id="particles" tabindex="0" aria-label="Particle viewport. Use arrow keys to orbit and plus or minus to zoom."></canvas>
+            <div class="viewport-label">
+              <div class="scene">
+                <strong id="scene-label">Plummer sphere</strong>
+                <div class="run-status"><span id="status-dot"></span><span id="run-status" role="status">Connecting</span></div>
+              </div>
+              <span class="step-label">Step <strong id="step">0</strong></span>
+            </div>
+            <div class="camera">
+              <span>Drag to orbit · Scroll to zoom</span>
+              <div class="zoom">
+                <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+                <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+              </div>
+            </div>
+            <div id="simulation-error" class="error" role="alert" hidden></div>
+          </div>
+          <dl class="metrics">
+            <div><dt>Frame rate</dt><dd><span id="fps">—</span> <small>FPS</small></dd></div>
+            <div><dt>Step time</dt><dd><span id="step-time">—</span> <small>ms</small></dd></div>
+            <div><dt id="energy-label">Energy drift</dt><dd id="drift">—</dd></div>
+            <div><dt>Active backend</dt><dd id="active-backend">—</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+    <section id="bench" aria-label="Benchmarks" hidden>
+      <div class="heading">
+        <div><h1>Benchmarks</h1><p id="bench-machine" hidden></p></div>
+        <a class="button" id="csv-link" href="/api/benchmarks.csv" download="benchmarks.csv" hidden>Download CSV</a>
+      </div>
+      <div class="bench-panel">
+        <div class="bench-toolbar">
+          <label>Metric<select id="metric">
+            <option value="comparison">Backend comparison</option>
+            <option value="speedup">Strong-scaling speedup</option>
+            <option value="efficiency">Parallel efficiency</option>
+            <option value="strong">Strong scaling</option>
+            <option value="weak">Weak scaling</option>
+          </select></label>
+          <label>Backend<select id="bench-backend"><option value="">All backends</option></select></label>
+          <button type="button" id="export-chart" disabled>Export PNG</button>
+        </div>
+        <div class="chart-area">
+          <canvas id="chart" aria-label="Benchmark chart. The measurement table contains the plotted values."></canvas>
+          <div id="chart-tooltip" hidden></div>
+          <div id="bench-message" role="status" hidden></div>
+        </div>
+        <div class="table-wrap" role="region" aria-label="Benchmark measurements" tabindex="0">
+          <table>
+            <caption id="bench-caption">Measured runs</caption>
+            <thead><tr><th>Backend</th><th>Particles</th><th>Workers</th><th>Precision</th><th>ms / step</th><th>Speedup</th><th>Efficiency</th><th>Energy drift</th></tr></thead>
+            <tbody id="benchmark-rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

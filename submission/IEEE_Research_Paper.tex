@@ -1,0 +1,146 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb,graphicx,booktabs,cite,url}
+\usepackage{iftex}
+\ifXeTeX
+  \usepackage{fontspec}
+  \setmainfont{Liberation Serif}
+  \setmonofont{Liberation Mono}
+\fi
+\graphicspath{{assets/}}
+\title{Performance and Accuracy of Parallel Solvers for Softened Gravitational N-Body Simulation}
+\author{\IEEEauthorblockN{Abhyuday Sharma, Akshat Arya, Amol Vyas, and Dr. Manonmani S}
+\IEEEauthorblockA{Department of Computer Science and Engineering, RV College of Engineering, Bengaluru, India\\
+\small abhyudaysharma.cs23@rvce.edu.in, akshatarya.cs23@rvce.edu.in,\\
+amolvyas.cs23@rvce.edu.in, manonmanis@rvce.edu.in}}
+\begin{document}
+\maketitle
+\begin{abstract}
+Direct gravitational N-body simulation offers independent target computations but requires quadratic work per step. This study evaluates serial, OpenMP, MPI and tiled CUDA implementations alongside serial and OpenMP Barnes--Hut solvers in a C++17 engine with a shared softened force model and kick--drift--kick integrator. In an archived single-laptop Plummer-sphere campaign, serial Barnes--Hut first outperformed serial direct summation at a sampled size of 4,000 particles (69.15 versus 88.20 ms per step). At 8,000 particles the 16-thread tree completed a step in 52.17 ms versus 70.34 ms for static OpenMP direct summation. At 1,000 particles an opening angle of 0.5 produced a relative RMS acceleration error of 0.553\%. The archived single-precision CUDA run reached 1.092 ms per step at 8,000 particles. These measurements characterize the practical trade-offs among direct parallel execution and hierarchical approximation on one host.
+\end{abstract}
+\begin{IEEEkeywords}
+N-body simulation, Barnes--Hut, OpenMP, MPI, CUDA, leapfrog integration, strong scaling
+\end{IEEEkeywords}
+\section{Introduction}
+Gravitational N-body simulation advances particles whose accelerations depend on the positions and masses of all other particles. Direct summation provides a reference force evaluator and a regular workload. Its quadratic cost makes larger systems expensive. Parallel decomposition reduces work per worker while introducing scheduling, communication or transfer costs. A hierarchical solver reduces the number of force evaluations by approximating distant groups of bodies.
+
+This study asks how the direct method behaves under shared-memory, message-passing and GPU execution, and where a hierarchical solver recovers the cost of construction and traversal. It contributes a common integration framework, matched-workload comparisons where measurements overlap, and a browser interface that visualizes trajectories and saved timing data. Its scope is an empirical assessment of a lab implementation on one laptop.
+
+\section{Related Work}
+Barnes and Hut introduced hierarchical grouping of distant sources for gravitational force evaluation \cite{barnes}. Burtscher and Pingali mapped tree construction and traversal to CUDA kernels \cite{burtscher}, and Bédorf \emph{et al.} demonstrated an entirely GPU-resident sparse octree \cite{bedorf}. Nyland \emph{et al.} used shared-memory tiling for direct summation \cite{nyland}. Gangavarapu \emph{et al.} evaluated OpenMP and CUDA force implementations \cite{gangavarapu}. Hairer \emph{et al.} analyze the geometric properties of Störmer--Verlet integration \cite{hairer}.
+
+Balarezo and Pineda compare direct and Barnes--Hut implementations in OpenMP as particle count increases \cite{balarezo}. Other recent studies address irregular and distributed workloads. Brito Gadeschi \emph{et al.} compare a concurrent octree and a Hilbert-ordered bounding volume hierarchy using standard parallel C++ on CPUs and GPUs \cite{brito}. Kuzmin \emph{et al.} evaluate OpenMP TreeCode across CPU architectures and thread configurations \cite{kuzmin}. Brandt analyzes costzones and hashed octrees for distributed MPI treecodes \cite{brandt}. These designs provide context for our serial tree build, guided target traversal, and replicated-source MPI baseline.
+
+Production solvers integrate communication and computation at larger scales. \emph{Swift} uses task-based scheduling and asynchronous communication with a fast multipole gravity solver \cite{swift}. \emph{gevolution} 2.0 combines MPI, OpenMP and CUDA for relativistic particle-mesh simulation \cite{gevolution}. Our comparison isolates backend choices within a single-node Newtonian lab engine, so these studies inform the design discussion while their published timings reflect different algorithms, hardware, and workloads.
+
+\section{Numerical Model}
+Let $\mathbf{x}_i$, $\mathbf{v}_i$ and $m_i$ denote position, velocity and mass. With $\mathbf{r}_{ij}=\mathbf{x}_j-\mathbf{x}_i$, the softened acceleration is
+\begin{equation}
+\mathbf{a}_i=G\sum_{j\ne i}
+\frac{m_j\mathbf{r}_{ij}}{(\|\mathbf{r}_{ij}\|^2+\epsilon^2)^{3/2}}.
+\end{equation}
+The simulations use normalized units with $G=1$. Softening $\epsilon$ regularizes close approaches. One kick--drift--kick step of width $h$ is
+\begin{align}
+\mathbf{v}_i^{k+1/2}&=\mathbf{v}_i^k+\tfrac{h}{2}\mathbf{a}_i(\mathbf{x}^k),\\
+\mathbf{x}_i^{k+1}&=\mathbf{x}_i^k+h\mathbf{v}_i^{k+1/2},\\
+\mathbf{v}_i^{k+1}&=\mathbf{v}_i^{k+1/2}+\tfrac{h}{2}\mathbf{a}_i(\mathbf{x}^{k+1}).
+\end{align}
+The integrator caches the new acceleration for the next kick. One new force evaluation follows each drift after initialization. The energy diagnostic combines kinetic energy with the potential for the same softened interaction. For large benchmark cases it estimates potential energy using a subset of targets. Short-run energy drift and initial-state acceleration error measure different properties.
+
+\section{Parallel Implementations}
+\subsection{Serial and OpenMP Direct Summation}
+The CPU state uses structure-of-arrays storage. Serial direct summation evaluates $N(N-1)$ directed interactions. OpenMP assigns entire target evaluations to individual threads, using a read-only source state during force evaluation. Static, dynamic and guided scheduling share the same inner loop. Dynamic and guided scheduling use a chunk parameter of eight. The uniform interaction count does not eliminate effects from scheduling, cache behavior or thread placement.
+
+\subsection{MPI Direct Summation}
+MPI partitions targets into contiguous rank-local slices. Ranks pack local positions and masses and exchange them after the drift using \texttt{MPI\_Allgather} for equal slices or \texttt{MPI\_Allgatherv} for unequal slices. Each rank computes local target forces from the full source array, with approximately $N(N-1)/P$ directed interactions for $P$ ranks and $O(N)$ source storage per rank. The benchmark runs ranks on a single host.
+
+\subsection{CUDA Tiled Direct Summation}
+One GPU thread evaluates one target. Each block cooperatively stages packed source position--mass records in shared memory. Synchronization protects tile loading and reuse, while bounds checks handle the final partial tile. The host integrator sends sources and receives accelerations on each force evaluation. Timing includes this data path and the host-side integration. The kernel supports float and double, with float used in the archived GPU sweeps.
+
+\subsection{Barnes--Hut Octree}
+The tree stores total mass and center of mass for each occupied node. Traversal approximates an internal node if it excludes the target and $s/d<\theta$, where $s$ is node width and $d$ is distance to its center of mass. Otherwise traversal opens its descendants. The $\theta=0$ setting evaluates particle-level contributions. Both backends build the tree serially in each force phase. The parallel version uses guided scheduling for the target walks, whose lengths vary with particle location.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{speedup.pdf}
+\caption{Strong scaling at $N=2{,}000$, normalized to one worker within each backend. MPI points represent ranks on one host.}
+\label{fig:scaling}
+\end{figure}
+
+\section{Experimental Method}
+The archived campaign was recorded on 28 November 2026 on an Intel Core i7-12650H laptop (10 physical cores, 16 logical CPUs) with an NVIDIA GeForce RTX 3070 Ti Laptop GPU. Metadata records GCC 16.2.1, CUDA 13.5 and Open MPI 5.0.11. The seeded Plummer workloads use seed 42, $h=0.002$ and $\epsilon=0.02$, with one warmup and five timed trials of three steps. The saved CSV and JSON are the experimental record~\cite{archive}. Each reported step time is the median of trial mean step times. Startup, initial acceleration and diagnostics are outside the integration interval. MPI communication and CUDA packing and transfers remain inside.
+
+Strong scaling fixes $N=2{,}000$ and uses each method's one-worker baseline, $S_P=T_1/T_P$, yielding efficiency $S_P/P$. The weak-scaling sweep selects $N$ to approximately preserve $N(N-1)/P$. This rule controls direct interaction count per worker and serves as an input-sizing rule for the tree. The opening-angle sweep compares tree forces against the serial direct force at the same initial state using
+\begin{equation}
+e_{\mathrm{RMS}}=\sqrt{\frac{\sum_i\|\mathbf a_i^{\mathrm{tree}}-\mathbf a_i^{\mathrm{direct}}\|^2}{\sum_i\|\mathbf a_i^{\mathrm{direct}}\|^2}}.
+\end{equation}
+The CUDA block-size sweep fixes $N=2{,}000$.
+
+\section{Results and Discussion}
+\begin{table}[t]
+\caption{Archived median step times at matched particle counts. CPU cases use double precision and CUDA uses float. Tree cases use $\theta=0.5$.}
+\label{tab:size}
+\centering
+\begin{tabular}{lrrr}
+\toprule
+Backend & Workers & 4,000 (ms) & 8,000 (ms)\\
+\midrule
+Serial direct & 1 & 88.20 & 350.40\\
+OpenMP static & 16 & 18.40 & 70.34\\
+OpenMP dynamic & 16 & 17.66 & 69.72\\
+OpenMP guided & 16 & 14.46 & 64.56\\
+MPI Allgather & 10 & 21.57 & 76.74\\
+CUDA tiled (128) & 1 GPU & 0.519 & 1.092\\
+Serial Barnes--Hut & 1 & 69.15 & 144.88\\
+OpenMP Barnes--Hut & 16 & 24.63 & 52.17\\
+\bottomrule
+\end{tabular}
+\end{table}
+\subsection{Direct Execution and Strong Scaling}
+Doubling $N$ from 4,000 to 8,000 increased serial direct time by $3.97\times$, close to the fourfold increase in interaction count (Table~\ref{tab:size}). At fixed $N=2{,}000$, static OpenMP achieved $2.95\times$ at 15 threads, or 19.7\% efficiency (Fig.~\ref{fig:scaling}). MPI needed 21.27 ms at four ranks against 15.34 ms at one rank, then 9.85 ms at eight ranks. This nonmonotonic behavior is consistent with overhead and shared host effects. The experiment does not isolate their contributions. The archived CUDA step times were lower at both matched sizes, with precision differing from the CPU cases. At $N=2{,}000$, blocks of 64, 128, 256 and 512 threads recorded 0.272, 0.269, 0.279 and 0.297 ms. The small differences among the three fastest configurations give limited evidence about the best block width across particle counts.
+
+For weak scaling from one to eight workers, the particle count increased from 1,000 to 2,828. Static OpenMP step time rose from 3.55 to 16.11 ms, giving 22.0\% weak efficiency. MPI rose from 2.74 to 17.33 ms, giving 15.8\%. Maintaining the approximate interaction count per worker therefore did not keep wall time constant on this host.
+
+
+\subsection{Tree Crossover and Accuracy}
+The first sampled serial crossover was at $N=4{,}000$ (69.15 ms for the tree and 88.20 ms for direct summation). At $N=8{,}000$ the 16-thread tree reduced step time by 25.8\% relative to static direct summation at the same thread count. Both results depend on the sampled sizes, particle distribution and chosen opening angle.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{theta_error.pdf}
+\caption{Initial-state relative RMS acceleration error at $N=1{,}000$ for the opening-angle sweep.}
+\label{fig:theta}
+\end{figure}
+The serial tree had relative RMS errors of $1.20\times10^{-15}$, $5.53\times10^{-3}$ and $4.32\times10^{-2}$ for $\theta=0$, 0.5 and 1.0, respectively (Fig.~\ref{fig:theta}). At these angles, median step times were 19.77, 8.78 and 2.71 ms. The full traversal agrees with direct summation near floating-point rounding scale. Higher angles admit larger aggregates and lower traversal cost in exchange for local force accuracy. This error covers one initial state and does not establish a bound on long-horizon trajectories.
+
+\subsection{Functional Validation and Limitations}
+In fresh validation, seven engine tests passed across the serial, OpenMP, MPI and tree paths. The CUDA test skipped because the NVIDIA driver was unavailable. Three dashboard tests passed, including the WebSocket test that advances actual engine state. The dashboard was exercised with a 1,000-particle two-galaxy scenario (Fig.~\ref{fig:live}). Its display frame rate includes the rendering and transport pipeline.
+
+The benchmark archive omits the engine commit identifier, uses one host and seed, and reports medians without confidence intervals. The short run and sampled potential at large $N$ limit conclusions about energy conservation. Multi-host MPI scaling and fresh GPU measurements are outside the evidence. Stage timings, controlled affinity, matched precision and several seeds would strengthen conclusions about bottlenecks and reproducibility.
+
+\newpage
+\section{Conclusion}
+The archive shows sublinear OpenMP scaling, configuration-sensitive local MPI timing, and a sampled tree crossover. The opening-angle sweep quantifies initial force error.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=.72\columnwidth]{live.png}
+\caption{Running WebGL dashboard with the OpenMP static backend, paused at step 37. This screenshot was captured during functional validation.}
+\label{fig:live}
+\end{figure}
+
+\begin{thebibliography}{13}
+\bibitem{barnes} J. Barnes and P. Hut, “A hierarchical $O(N\log N)$ force-calculation algorithm,” \emph{Nature}, vol. 324, pp. 446--449, 1986, doi: \url{10.1038/324446a0}.
+\bibitem{burtscher} M. Burtscher and K. Pingali, “An efficient CUDA implementation of the tree-based Barnes Hut n-body algorithm,” in \emph{GPU Computing Gems Emerald Edition}, W. W. Hwu, Ed. Morgan Kaufmann, 2011, ch. 6, pp. 75--92, doi: \url{10.1016/B978-0-12-384988-5.00006-1}.
+\bibitem{bedorf} J. Bédorf, E. Gaburov, and S. Portegies Zwart, “A sparse octree gravitational N-body code that runs entirely on the GPU processor,” \emph{J. Comput. Phys.}, vol. 231, no. 7, pp. 2825--2839, 2012, doi: \url{10.1016/j.jcp.2011.12.024}.
+\bibitem{nyland} L. Nyland, M. Harris, and J. Prins, “Fast N-body simulation with CUDA,” in \emph{GPU Gems 3}, H. Nguyen, Ed. Addison-Wesley, 2007, ch. 31, pp. 677--695.
+\bibitem{gangavarapu} T. Gangavarapu, H. Pal, P. Prakash, S. Hegde, and V. Geetha, “Parallel OpenMP and CUDA implementations of the N-body problem,” in \emph{Proc. ICCSA}, LNCS 11619, pp. 193--208, 2019, doi: \url{10.1007/978-3-030-24289-3_16}.
+\bibitem{hairer} E. Hairer, C. Lubich, and G. Wanner, “Geometric numerical integration illustrated by the Störmer--Verlet method,” \emph{Acta Numerica}, vol. 12, pp. 399--450, 2003, doi: \url{10.1017/S0962492902000144}.
+\bibitem{balarezo} J. G. Balarezo and I. Pineda, “Numerical performance analysis of the direct and Barnes-Hut algorithm for solving the N-body problem,” in \emph{Proc. TICEC 2025}, CCIS 2707, pp. 365--376, 2026, doi: \url{10.1007/978-3-032-08366-1_24}.
+\bibitem{brito} G. Brito Gadeschi, T. Lane Cassell, T. Deakin, A. Alpay, and V. Heuveline, “Efficient tree-based parallel algorithms for N-body simulations using C++ standard parallelism,” in \emph{Proc. IEEE SC24-W}, pp. 708--717, 2024, doi: \url{10.1109/SCW63240.2024.00099}.
+\bibitem{kuzmin} N. M. Kuzmin, D. S. Sirotin, and A. V. Khoperskov, “Efficiency of parallel computations of gravitational forces by TreeCode method in N-body models,” \emph{Math. Phys. Comput. Simul.}, vol. 27, no. 4, pp. 39--55, 2024, doi: \url{10.15688/mpcm.jvolsu.2024.4.4}.
+\bibitem{brandt} A. Brandt, “On parallel and distributed N-body simulations,” \emph{Mathematics}, vol. 14, no. 9, Art. no. 1403, 2026, doi: \url{10.3390/math14091403}.
+\bibitem{swift} M. Schaller et al., “Swift: A modern highly parallel gravity and smoothed particle hydrodynamics solver for astrophysical and cosmological applications,” \emph{Mon. Not. R. Astron. Soc.}, vol. 530, no. 2, pp. 2378--2419, 2024, doi: \url{10.1093/mnras/stae922}.
+\bibitem{gevolution} J. Adamek and Ø. Christiansen, “gevolution 2.0: GPU-accelerated relativistic N-body simulations for cosmology,” \emph{Open J. Astrophys.}, vol. 9, 2026, doi: \url{10.33232/001c.175539}.
+\bibitem{archive} Parallel Gravitational N-Body Simulation project, benchmark campaign, \texttt{results/benchmarks.csv} and \texttt{results/benchmarks.json}, Nov. 28, 2026.
+\end{thebibliography}
+\end{document}
